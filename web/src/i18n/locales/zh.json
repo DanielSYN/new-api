@@ -999,6 +999,7 @@
     "Block email aliases (e.g., user+alias@domain.com)": "阻止电子邮件别名（例如，user+alias@domain.com）",
     "Blocked (code: {{code}})": "已拦截（代码：{{code}}）",
     "Body param": "请求体参数",
+    "Bonus for invited user's top-up {{quota}}": "被邀请用户充值奖励 {{quota}}",
     "Bonus for inviting a user {{quota}}": "邀请用户赠送 {{quota}}",
     "Boolean": "布尔",
     "Border radius": "圆角",

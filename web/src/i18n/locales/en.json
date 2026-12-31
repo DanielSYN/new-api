@@ -999,6 +999,7 @@
     "Block email aliases (e.g., user+alias@domain.com)": "Block email aliases (e.g., user+alias@domain.com)",
     "Blocked (code: {{code}})": "Blocked (code: {{code}})",
     "Body param": "Body param",
+    "Bonus for invited user's top-up {{quota}}": "Bonus for invited user's top-up {{quota}}",
     "Bonus for inviting a user {{quota}}": "Bonus for inviting a user {{quota}}",
     "Boolean": "Boolean",
     "Border radius": "Border radius",

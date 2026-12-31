@@ -999,6 +999,7 @@
     "Block email aliases (e.g., user+alias@domain.com)": "Bloquer les alias d'e-mail (par exemple, utilisateur+alias@domaine.com)",
     "Blocked (code: {{code}})": "Bloquée (code : {{code}})",
     "Body param": "Paramètre de corps",
+    "Bonus for invited user's top-up {{quota}}": "Bonus pour la recharge d'un utilisateur invité {{quota}}",
     "Bonus for inviting a user {{quota}}": "Bonus pour l'invitation d'un utilisateur {{quota}}",
     "Boolean": "Booléen",
     "Border radius": "Rayon de bordure",

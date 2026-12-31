@@ -999,6 +999,7 @@
     "Block email aliases (e.g., user+alias@domain.com)": "Блокировать псевдонимы email (например, user+alias@domain.com)",
     "Blocked (code: {{code}})": "Заблокировано (код: {{code}})",
     "Body param": "Параметр тела запроса",
+    "Bonus for invited user's top-up {{quota}}": "Бонус за пополнение приглашённого пользователя {{quota}}",
     "Bonus for inviting a user {{quota}}": "Бонус за приглашение пользователя {{quota}}",
     "Boolean": "Логический",
     "Border radius": "Радиус скругления",

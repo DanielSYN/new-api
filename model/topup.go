@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -190,6 +191,49 @@ func creditTopUpQuota(tx *gorm.DB, userId int, creditedQuota int, updates map[st
 	return ErrTopUpQuotaLimitExceeded
 }
 
+// referralTopUpRewardPercent is the share of a referred user's completed
+// top-up credited to their inviter as pending affiliate quota.
+const referralTopUpRewardPercent = 10
+
+// creditReferralTopUpReward credits the invitee's inviter inside the top-up
+// transaction, so the reward is committed exactly once with the order.
+func creditReferralTopUpReward(tx *gorm.DB, inviteeId int, topUpQuota int) (int, int, error) {
+	if topUpQuota <= 0 || !operation_setting.IsPaymentComplianceConfirmed() {
+		return 0, 0, nil
+	}
+	var invitee User
+	if err := tx.Select("inviter_id").First(&invitee, inviteeId).Error; err != nil {
+		return 0, 0, err
+	}
+	if invitee.InviterId <= 0 {
+		return 0, 0, nil
+	}
+	reward := int(int64(topUpQuota) * referralTopUpRewardPercent / 100)
+	if reward <= 0 {
+		return 0, 0, nil
+	}
+	result := tx.Model(&User{}).
+		Where("id = ?", invitee.InviterId).
+		Updates(map[string]any{
+			"aff_quota":   gorm.Expr("aff_quota + ?", reward),
+			"aff_history": gorm.Expr("aff_history + ?", reward),
+		})
+	if result.Error != nil {
+		return 0, 0, result.Error
+	}
+	if result.RowsAffected == 0 {
+		return 0, 0, nil
+	}
+	return invitee.InviterId, reward, nil
+}
+
+func recordReferralTopUpReward(inviterId int, reward int) {
+	if inviterId <= 0 || reward <= 0 {
+		return
+	}
+	RecordLog(inviterId, LogTypeSystem, common.NewMessage("Bonus for invited user's top-up {{quota}}", map[string]any{"quota": logger.FormatQuota(reward)}))
+}
+
 func (topUp *TopUp) Update() error {
 	var err error
 	err = DB.Save(topUp).Error
@@ -270,6 +314,7 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (
 	}
 
 	var quotaToAdd int
+	var inviterId, referralReward int
 	topUp := &TopUp{}
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		if err := lockForUpdate(tx).Where(refCol+" = ?", tradeNo).First(topUp).Error; err != nil {
@@ -298,7 +343,12 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (
 		if err := tx.Save(topUp).Error; err != nil {
 			return err
 		}
-		return creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil)
+		if err := creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil); err != nil {
+			return err
+		}
+		var rewardErr error
+		inviterId, referralReward, rewardErr = creditReferralTopUpReward(tx, topUp.UserId, quotaToAdd)
+		return rewardErr
 	})
 	if err != nil {
 		if !errors.Is(err, ErrTopUpNotFound) && !errors.Is(err, ErrPaymentMethodMismatch) && !errors.Is(err, ErrTopUpStatusInvalid) {
@@ -310,6 +360,7 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (
 		return true, nil
 	}
 	syncCreditUserQuotaCache(topUp.UserId, quotaToAdd, common.LogText("epay topup"))
+	recordReferralTopUpReward(inviterId, referralReward)
 
 	common.SysLog(common.LogText("Epay top-up succeeded trade_no=%s user_id=%d quota_to_add=%d money=%.2f", topUp.TradeNo, topUp.UserId, quotaToAdd, topUp.Money))
 	RecordTopupLog(topUp.UserId, common.NewMessage("Online top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%f", topUp.Money)}), callerIp, topUp.PaymentMethod, PaymentProviderEpay)
@@ -322,6 +373,7 @@ func Recharge(referenceId string, customerId string, callerIp string) (err error
 	}
 
 	var quota int
+	var inviterId, referralReward int
 	topUp := &TopUp{}
 
 	refCol := "`trade_no`"
@@ -361,9 +413,14 @@ func Recharge(referenceId string, customerId string, callerIp string) (err error
 		if err != nil {
 			return err
 		}
-		return creditTopUpQuota(tx, topUp.UserId, quota, map[string]any{
+		if err := creditTopUpQuota(tx, topUp.UserId, quota, map[string]any{
 			"stripe_customer": customerId,
-		})
+		}); err != nil {
+			return err
+		}
+		var rewardErr error
+		inviterId, referralReward, rewardErr = creditReferralTopUpReward(tx, topUp.UserId, quota)
+		return rewardErr
 	})
 
 	if err != nil {
@@ -374,6 +431,7 @@ func Recharge(referenceId string, customerId string, callerIp string) (err error
 		return nil
 	}
 	syncCreditUserQuotaCache(topUp.UserId, quota, common.LogText("stripe topup"))
+	recordReferralTopUpReward(inviterId, referralReward)
 
 	paid := float64(topUp.Amount)
 	if topUp.CheckoutMoney != nil {
@@ -558,6 +616,7 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 	var quotaToAdd int
 	var payMoney float64
 	var paymentMethod string
+	var inviterId, referralReward int
 
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		topUp := &TopUp{}
@@ -593,6 +652,11 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 		if err := creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil); err != nil {
 			return err
 		}
+		var rewardErr error
+		inviterId, referralReward, rewardErr = creditReferralTopUpReward(tx, topUp.UserId, quotaToAdd)
+		if rewardErr != nil {
+			return rewardErr
+		}
 
 		userId = topUp.UserId
 		payMoney = topUp.PaymentAmount()
@@ -606,6 +670,7 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 
 	// 事务外记录日志，避免阻塞
 	syncCreditUserQuotaCache(userId, quotaToAdd, common.LogText("manual topup"))
+	recordReferralTopUpReward(inviterId, referralReward)
 	RecordTopupLog(userId, common.NewMessage("Administrator completed the order, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%f", payMoney)}), callerIp, paymentMethod, "admin")
 	return nil
 }
@@ -615,6 +680,7 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 	}
 
 	var quota int
+	var inviterId, referralReward int
 	topUp := &TopUp{}
 
 	refCol := "`trade_no`"
@@ -666,7 +732,12 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 			}
 		}
 
-		return creditTopUpQuota(tx, topUp.UserId, quota, updateFields)
+		if err := creditTopUpQuota(tx, topUp.UserId, quota, updateFields); err != nil {
+			return err
+		}
+		var rewardErr error
+		inviterId, referralReward, rewardErr = creditReferralTopUpReward(tx, topUp.UserId, quota)
+		return rewardErr
 	})
 
 	if err != nil {
@@ -674,6 +745,7 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 		return errors.New("top-up failed")
 	}
 	syncCreditUserQuotaCache(topUp.UserId, quota, common.LogText("creem topup"))
+	recordReferralTopUpReward(inviterId, referralReward)
 
 	RecordTopupLog(topUp.UserId, common.NewMessage("{{provider}} top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"provider": "Creem", "quota": quota, "amount": fmt.Sprintf("%.2f", topUp.Money)}), callerIp, topUp.PaymentMethod, PaymentMethodCreem)
 
@@ -686,6 +758,7 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 	}
 
 	var quotaToAdd int
+	var inviterId, referralReward int
 	topUp := &TopUp{}
 
 	refCol := "`trade_no`"
@@ -722,7 +795,12 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 			return err
 		}
 
-		return creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil)
+		if err := creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil); err != nil {
+			return err
+		}
+		var rewardErr error
+		inviterId, referralReward, rewardErr = creditReferralTopUpReward(tx, topUp.UserId, quotaToAdd)
+		return rewardErr
 	})
 
 	if err != nil {
@@ -730,6 +808,7 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 		return errors.New("top-up failed")
 	}
 	syncCreditUserQuotaCache(topUp.UserId, quotaToAdd, common.LogText("waffo topup"))
+	recordReferralTopUpReward(inviterId, referralReward)
 
 	if quotaToAdd > 0 {
 		RecordTopupLog(topUp.UserId, common.NewMessage("{{provider}} top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"provider": "Waffo", "quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%.2f", topUp.Money)}), callerIp, topUp.PaymentMethod, PaymentMethodWaffo)
@@ -744,6 +823,7 @@ func RechargeWaffoPancake(tradeNo string) (err error) {
 	}
 
 	var quotaToAdd int
+	var inviterId, referralReward int
 	topUp := &TopUp{}
 
 	refCol := "`trade_no`"
@@ -780,7 +860,12 @@ func RechargeWaffoPancake(tradeNo string) (err error) {
 			return err
 		}
 
-		return creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil)
+		if err := creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil); err != nil {
+			return err
+		}
+		var rewardErr error
+		inviterId, referralReward, rewardErr = creditReferralTopUpReward(tx, topUp.UserId, quotaToAdd)
+		return rewardErr
 	})
 
 	if err != nil {
@@ -788,6 +873,7 @@ func RechargeWaffoPancake(tradeNo string) (err error) {
 		return errors.New("top-up failed")
 	}
 	syncCreditUserQuotaCache(topUp.UserId, quotaToAdd, common.LogText("waffo pancake topup"))
+	recordReferralTopUpReward(inviterId, referralReward)
 
 	if quotaToAdd > 0 {
 		RecordLog(topUp.UserId, LogTypeTopup, common.NewMessage("{{provider}} top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"provider": "Waffo Pancake", "quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%.2f", topUp.Money)}))

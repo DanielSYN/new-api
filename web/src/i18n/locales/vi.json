@@ -999,6 +999,7 @@
     "Block email aliases (e.g., user+alias@domain.com)": "Chặn bí danh email (ví dụ: user+alias@domain.com)",
     "Blocked (code: {{code}})": "Đã chặn (mã: {{code}})",
     "Body param": "Tham số body",
+    "Bonus for invited user's top-up {{quota}}": "Thưởng nạp tiền từ người dùng được mời {{quota}}",
     "Bonus for inviting a user {{quota}}": "Thưởng mời người dùng {{quota}}",
     "Boolean": "Boolean",
     "Border radius": "Độ bo góc",
