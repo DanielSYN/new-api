@@ -77,7 +77,11 @@ var zeroDecimalCurrencies = map[string]bool{
 
 // Use the exact string sent to Waffo for both the quote and the local order.
 func (q topUpQuantity) waffoAmount(group, currency string) (string, float64) {
-	amount := q.payMoney(setting.WaffoUnitPrice, group)
+	return q.waffoAmountWithDiscount(group, currency, 0)
+}
+
+func (q topUpQuantity) waffoAmountWithDiscount(group, currency string, discountPercent int) (string, float64) {
+	amount := q.payMoneyWithDiscount(setting.WaffoUnitPrice, group, discountPercent)
 	if amount < 0.01 {
 		return "", 0
 	}
@@ -98,6 +102,7 @@ type WaffoPayRequest struct {
 	PayMethodIndex *int   `json:"pay_method_index"` // 服务端支付方式列表的索引，nil 表示由 Waffo 自动选择
 	PayMethodType  string `json:"pay_method_type"`  // Deprecated: 兼容旧前端，优先使用 pay_method_index
 	PayMethodName  string `json:"pay_method_name"`  // Deprecated: 兼容旧前端，优先使用 pay_method_index
+	DiscountCode   string `json:"discount_code,omitempty"`
 }
 
 func RequestWaffoAmount(c *gin.Context) {
@@ -119,7 +124,12 @@ func RequestWaffoAmount(c *gin.Context) {
 		return
 	}
 
-	amount, _ := quantity.waffoAmount(group, getWaffoCurrency())
+	preview, err := model.ValidateDiscountCode(req.DiscountCode, req.Amount)
+	if err != nil {
+		paymentError(c, err)
+		return
+	}
+	amount, _ := quantity.waffoAmountWithDiscount(group, getWaffoCurrency(), reservationPercent(preview))
 	if amount == "" {
 		paymentError(c, common.NewMessage("Payment amount is too low"))
 		return
@@ -185,10 +195,33 @@ func RequestWaffoPay(c *gin.Context) {
 	// resolvedPayMethodType/Name 为空时，Waffo 自动选择支付方式
 
 	currency := getWaffoCurrency()
-	amount, payMoney := quantity.waffoAmount(user.Group, currency)
+	preview, err := model.ValidateDiscountCode(req.DiscountCode, req.Amount)
+	if err != nil {
+		paymentError(c, err)
+		return
+	}
+	amount, payMoney := quantity.waffoAmountWithDiscount(user.Group, currency, reservationPercent(preview))
 	if amount == "" {
 		paymentError(c, common.NewMessage("Payment amount is too low"))
 		return
+	}
+	reservation, err := model.ReserveDiscountCode(req.DiscountCode, req.Amount)
+	if err != nil {
+		paymentError(c, err)
+		return
+	}
+	keepReservation := false
+	defer func() {
+		if !keepReservation {
+			releaseDiscountReservation(c.Request.Context(), reservation)
+		}
+	}()
+	if reservation != nil {
+		amount, payMoney = quantity.waffoAmountWithDiscount(user.Group, currency, reservation.Percent)
+		if amount == "" {
+			paymentError(c, common.NewMessage("Payment amount is too low"))
+			return
+		}
 	}
 
 	// 生成唯一订单号，paymentRequestId 与 merchantOrderId 保持一致，简化追踪
@@ -196,18 +229,20 @@ func RequestWaffoPay(c *gin.Context) {
 	paymentRequestId := merchantOrderId
 
 	// 创建本地订单
-	topUp := quantity.pendingOrder(id, merchantOrderId, model.PaymentProviderWaffo, model.PaymentMethodWaffo, payMoney)
+	topUp := quantity.pendingOrderWithDiscount(id, merchantOrderId, model.PaymentProviderWaffo, model.PaymentMethodWaffo, payMoney, reservation)
 	if err := topUp.Insert(); err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Waffo failed to create top-up order user_id=%d trade_no=%s amount=%d error=%q", id, merchantOrderId, req.Amount, err.Error()))
 		paymentError(c, common.NewMessage("Failed to create order"))
 		return
 	}
+	keepReservation = true
 
 	sdk, err := getWaffoSDK()
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Waffo SDK initialization failed user_id=%d trade_no=%s error=%q", id, merchantOrderId, err.Error()))
-		topUp.Status = common.TopUpStatusFailed
-		_ = topUp.Update()
+		if failErr := topUp.MarkFailed(); failErr != nil {
+			logger.LogError(c.Request.Context(), common.LogText("Waffo failed to mark order failed user_id=%d trade_no=%s error=%q", id, merchantOrderId, failErr.Error()))
+		}
 		paymentError(c, common.NewMessage("Payment configuration error"))
 		return
 	}
@@ -251,15 +286,17 @@ func RequestWaffoPay(c *gin.Context) {
 	resp, err := sdk.Order().Create(c.Request.Context(), createParams, nil)
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Waffo failed to create order user_id=%d trade_no=%s error=%q", id, merchantOrderId, err.Error()))
-		topUp.Status = common.TopUpStatusFailed
-		_ = topUp.Update()
+		if failErr := topUp.MarkFailed(); failErr != nil {
+			logger.LogError(c.Request.Context(), common.LogText("Waffo failed to mark order failed user_id=%d trade_no=%s error=%q", id, merchantOrderId, failErr.Error()))
+		}
 		paymentError(c, common.NewMessage("Failed to start payment"))
 		return
 	}
 	if !resp.IsSuccess() {
 		logger.LogWarn(c.Request.Context(), common.LogText("Waffo order creation rejected user_id=%d trade_no=%s code=%s message=%q response=%q", id, merchantOrderId, resp.Code, resp.Message, common.GetJsonString(resp)))
-		topUp.Status = common.TopUpStatusFailed
-		_ = topUp.Update()
+		if failErr := topUp.MarkFailed(); failErr != nil {
+			logger.LogError(c.Request.Context(), common.LogText("Waffo failed to mark order failed user_id=%d trade_no=%s error=%q", id, merchantOrderId, failErr.Error()))
+		}
 		paymentError(c, common.NewMessage("Failed to start payment"))
 		return
 	}

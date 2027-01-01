@@ -272,6 +272,7 @@ func TestDashboardPOSTAliases(t *testing.T) {
 		{"DELETE /api/performance/logs", "/api/performance/logs/clear"},
 		{"DELETE /api/plugin/task/:key/versions/:version", "/api/plugin/task/:key/versions/:version/delete"},
 		{"DELETE /api/token/:id", "/api/token/:id/delete"},
+		{"DELETE /api/discount-code/:id", "/api/discount-code/:id/delete"},
 		{"DELETE /api/redemption/invalid", "/api/redemption/invalid/clear"},
 		{"DELETE /api/redemption/:id", "/api/redemption/:id/delete"},
 		{"DELETE /api/system-task/history", "/api/system-task/history/clear"},

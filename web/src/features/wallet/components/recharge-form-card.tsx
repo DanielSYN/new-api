@@ -45,6 +45,7 @@ import {
   getLowestTopupAmount,
   getPaymentMinimum,
   calculatePresetPricing,
+  normalizeDiscountCode,
 } from '../lib'
 import type {
   PaymentMethod,
@@ -64,6 +65,9 @@ interface RechargeFormCardProps {
   onTopupAmountChange: (amount: number) => void
   paymentAmount: number
   calculating: boolean
+  discountCode?: string
+  discountCodeError?: string | null
+  onDiscountCodeChange?: (code: string) => void
   onPaymentMethodSelect: (method: PaymentMethod) => void
   paymentLoading: string | null
   redemptionCode: string
@@ -93,6 +97,9 @@ export function RechargeFormCard({
   onTopupAmountChange,
   paymentAmount,
   calculating,
+  discountCode = '',
+  discountCodeError,
+  onDiscountCodeChange,
   onPaymentMethodSelect,
   paymentLoading,
   redemptionCode,
@@ -317,6 +324,42 @@ export function RechargeFormCard({
                   </div>
                 </div>
               </div>
+
+              {onDiscountCodeChange && (
+                <div className='space-y-2.5 sm:space-y-3'>
+                  <Label
+                    htmlFor='discount-code'
+                    className='text-muted-foreground text-xs font-medium tracking-wider uppercase'
+                  >
+                    {t('Discount Code')}
+                  </Label>
+                  <Input
+                    id='discount-code'
+                    value={discountCode}
+                    onChange={(e) =>
+                      onDiscountCodeChange(
+                        normalizeDiscountCode(e.target.value)
+                      )
+                    }
+                    placeholder={t('Enter discount code')}
+                    autoComplete='off'
+                    aria-invalid={!!discountCodeError}
+                    aria-describedby={
+                      discountCodeError ? 'discount-code-error' : undefined
+                    }
+                    className='h-9 min-w-0 sm:h-10'
+                  />
+                  {discountCodeError && (
+                    <p
+                      id='discount-code-error'
+                      role='alert'
+                      className='text-destructive text-xs'
+                    >
+                      {discountCodeError}
+                    </p>
+                  )}
+                </div>
+              )}
 
               <div className='space-y-2.5 sm:space-y-3'>
                 <Label className='text-muted-foreground text-xs font-medium tracking-wider uppercase'>

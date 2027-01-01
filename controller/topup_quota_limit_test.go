@@ -644,3 +644,44 @@ func TestStripeMinorAmount(t *testing.T) {
 		assert.Equal(t, tc.want, minor)
 	}
 }
+
+func TestDiscountCodeQuoteAndSnapshot(t *testing.T) {
+	oldQuota, oldDisplay := common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType
+	oldDiscounts, oldRatio := operation_setting.GetPaymentSetting().AmountDiscount, common.TopupGroupRatio2JSONString()
+	t.Cleanup(func() {
+		common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType = oldQuota, oldDisplay
+		operation_setting.GetPaymentSetting().AmountDiscount = oldDiscounts
+		require.NoError(t, common.UpdateTopupGroupRatioByJSONString(oldRatio))
+	})
+	common.QuotaPerUnit = 500000
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeUSD
+	operation_setting.GetPaymentSetting().AmountDiscount = map[int]float64{10: 0.9}
+	require.NoError(t, common.UpdateTopupGroupRatioByJSONString(`{"default":1,"vip":1.2}`))
+
+	q, err := parseTopUpQuantity(10)
+	require.NoError(t, err)
+	_, total := q.paymentTermsWithDiscount(2, "vip", 25)
+	// 10 units * 2 price * 1.2 group ratio * 0.9 preset discount * 0.75 code discount.
+	assert.True(t, total.Equal(decimal.RequireFromString("16.2")))
+	// The discount code changes the charge only; wallet credit stays the same.
+	assert.Equal(t, 10*500000, q.quota)
+
+	reservation := &model.DiscountCodeReservation{Id: 7, Code: "SAVE25", Percent: 25}
+	order := q.pendingOrderWithDiscount(1, "DISCOUNT-SNAPSHOT", model.PaymentProviderEpay, "alipay", total.InexactFloat64(), reservation)
+	assert.Equal(t, 7, order.DiscountCodeId)
+	assert.Equal(t, "SAVE25", order.DiscountCode)
+	assert.Equal(t, 25, order.DiscountPercent)
+	assert.Equal(t, int64(10), order.Amount)
+	assert.Equal(t, 10*500000, *order.CreditQuota)
+	assert.InDelta(t, 16.2, order.Money, 1e-9)
+
+	plain := q.pendingOrder(1, "NO-DISCOUNT", model.PaymentProviderEpay, "alipay", 10)
+	assert.Zero(t, plain.DiscountCodeId)
+	assert.Empty(t, plain.DiscountCode)
+	assert.Zero(t, plain.DiscountPercent)
+
+	_, invalid := q.paymentTermsWithDiscount(2, "vip", 100)
+	assert.True(t, invalid.IsZero())
+	_, negative := q.paymentTermsWithDiscount(2, "vip", -1)
+	assert.True(t, negative.IsZero())
+}

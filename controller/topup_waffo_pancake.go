@@ -19,7 +19,8 @@ import (
 )
 
 type WaffoPancakePayRequest struct {
-	Amount int64 `json:"amount"`
+	Amount       int64  `json:"amount"`
+	DiscountCode string `json:"discount_code,omitempty"`
 }
 
 func RequestWaffoPancakeAmount(c *gin.Context) {
@@ -41,7 +42,12 @@ func RequestWaffoPancakeAmount(c *gin.Context) {
 		return
 	}
 
-	payMoney := quantity.payMoney(setting.WaffoPancakeUnitPrice, group)
+	preview, err := model.ValidateDiscountCode(req.DiscountCode, req.Amount)
+	if err != nil {
+		paymentError(c, err)
+		return
+	}
+	payMoney := quantity.payMoneyWithDiscount(setting.WaffoPancakeUnitPrice, group, reservationPercent(preview))
 	if payMoney < 0.01 {
 		paymentError(c, common.NewMessage("Payment amount is too low"))
 		return
@@ -324,20 +330,44 @@ func RequestWaffoPancakePay(c *gin.Context) {
 		return
 	}
 
-	payMoney := quantity.payMoney(setting.WaffoPancakeUnitPrice, user.Group)
+	preview, err := model.ValidateDiscountCode(req.DiscountCode, req.Amount)
+	if err != nil {
+		paymentError(c, err)
+		return
+	}
+	payMoney := quantity.payMoneyWithDiscount(setting.WaffoPancakeUnitPrice, user.Group, reservationPercent(preview))
 	if payMoney < 0.01 {
 		paymentError(c, common.NewMessage("Payment amount is too low"))
 		return
 	}
+	reservation, err := model.ReserveDiscountCode(req.DiscountCode, req.Amount)
+	if err != nil {
+		paymentError(c, err)
+		return
+	}
+	keepReservation := false
+	defer func() {
+		if !keepReservation {
+			releaseDiscountReservation(c.Request.Context(), reservation)
+		}
+	}()
+	if reservation != nil {
+		payMoney = quantity.payMoneyWithDiscount(setting.WaffoPancakeUnitPrice, user.Group, reservation.Percent)
+		if payMoney < 0.01 {
+			paymentError(c, common.NewMessage("Payment amount is too low"))
+			return
+		}
+	}
 
 	amount, payMoney := formatWaffoPancakeAmount(payMoney)
 	tradeNo := fmt.Sprintf("WAFFO_PANCAKE-%d-%d-%s", id, time.Now().UnixMilli(), randstr.String(6))
-	topUp := quantity.pendingOrder(id, tradeNo, model.PaymentProviderWaffoPancake, model.PaymentMethodWaffoPancake, payMoney)
+	topUp := quantity.pendingOrderWithDiscount(id, tradeNo, model.PaymentProviderWaffoPancake, model.PaymentMethodWaffoPancake, payMoney, reservation)
 	if err := topUp.Insert(); err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Waffo Pancake failed to create top-up order user_id=%d trade_no=%s amount=%d error=%q", id, tradeNo, req.Amount, err.Error()))
 		paymentError(c, common.NewMessage("Failed to create order"))
 		return
 	}
+	keepReservation = true
 
 	expiresInSeconds := 45 * 60
 	session, err := service.CreateWaffoPancakeCheckoutSession(c.Request.Context(), &service.WaffoPancakeCreateSessionParams{
@@ -353,8 +383,9 @@ func RequestWaffoPancakePay(c *gin.Context) {
 	})
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Waffo Pancake failed to create checkout session user_id=%d trade_no=%s error=%q", id, tradeNo, err.Error()))
-		topUp.Status = common.TopUpStatusFailed
-		_ = topUp.Update()
+		if failErr := topUp.MarkFailed(); failErr != nil {
+			logger.LogError(c.Request.Context(), common.LogText("Waffo Pancake failed to mark order failed user_id=%d trade_no=%s error=%q", id, tradeNo, failErr.Error()))
+		}
 		paymentError(c, common.NewMessage("Failed to start payment"))
 		return
 	}

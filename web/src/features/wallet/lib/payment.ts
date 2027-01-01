@@ -111,30 +111,52 @@ export function isWaffoPancakePayment(paymentType: string): boolean {
   return paymentType === PAYMENT_TYPES.WAFFO_PANCAKE
 }
 
+export function normalizeDiscountCode(code: string): string {
+  return code.trim().toUpperCase()
+}
+
+/**
+ * Attach a normalized discount code to a payment or quote request. An empty
+ * code leaves the request unchanged so the backend sees no discount code.
+ */
+export function withDiscountCode<T>(request: T, discountCode?: string): T {
+  const code = normalizeDiscountCode(discountCode ?? '')
+  return code ? ({ ...request, discount_code: code } as T) : request
+}
+
 export interface PaymentProcessors {
-  regular: (topupAmount: number, paymentType: string) => Promise<boolean>
-  waffo: (topupAmount: number, payMethodIndex: number) => Promise<boolean>
-  waffoPancake: (topupAmount: number) => Promise<boolean>
+  regular: (
+    topupAmount: number,
+    paymentType: string,
+    discountCode?: string
+  ) => Promise<boolean>
+  waffo: (
+    topupAmount: number,
+    payMethodIndex: number,
+    discountCode?: string
+  ) => Promise<boolean>
+  waffoPancake: (topupAmount: number, discountCode?: string) => Promise<boolean>
 }
 
 export async function dispatchSelectedPayment(
   paymentMethod: PaymentMethod,
   topupAmount: number,
   waffoMethodIndex: number | null,
-  processors: PaymentProcessors
+  processors: PaymentProcessors,
+  discountCode?: string
 ): Promise<boolean> {
   if (isWaffoPayment(paymentMethod.type)) {
     if (waffoMethodIndex === null) {
       return false
     }
-    return processors.waffo(topupAmount, waffoMethodIndex)
+    return processors.waffo(topupAmount, waffoMethodIndex, discountCode)
   }
 
   if (isWaffoPancakePayment(paymentMethod.type)) {
-    return processors.waffoPancake(topupAmount)
+    return processors.waffoPancake(topupAmount, discountCode)
   }
 
-  return processors.regular(topupAmount, paymentMethod.type)
+  return processors.regular(topupAmount, paymentMethod.type, discountCode)
 }
 
 /** A method-specific minimum can raise its own provider's minimum only. */

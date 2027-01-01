@@ -21,7 +21,10 @@ import { useState, useCallback, useRef } from 'react'
 import { toast } from 'sonner'
 
 import { handleServerError } from '@/lib/handle-server-error'
-import { createServerError } from '@/lib/server-error-message'
+import {
+  createServerError,
+  getServerErrorMessage,
+} from '@/lib/server-error-message'
 
 import {
   calculateAmount,
@@ -37,6 +40,7 @@ import {
   isWaffoPayment,
   isWaffoPancakePayment,
   submitPaymentForm,
+  withDiscountCode,
 } from '../lib'
 import type { AmountRequest, AmountResponse } from '../types'
 
@@ -63,7 +67,8 @@ const defaultPaymentAmountCalculators: PaymentAmountCalculators = {
 export async function requestPaymentAmount(
   topupAmount: number,
   paymentType: string,
-  calculators: PaymentAmountCalculators = defaultPaymentAmountCalculators
+  calculators: PaymentAmountCalculators = defaultPaymentAmountCalculators,
+  discountCode?: string
 ): Promise<number> {
   let calculator = calculators.regular
   if (isStripePayment(paymentType)) {
@@ -74,7 +79,9 @@ export async function requestPaymentAmount(
     calculator = calculators.waffoPancake
   }
 
-  const response = await calculator({ amount: topupAmount })
+  const response = await calculator(
+    withDiscountCode({ amount: topupAmount }, discountCode)
+  )
   const amount = Number(response.data)
   if (!isApiSuccess(response) || !Number.isFinite(amount) || amount <= 0) {
     throw createServerError(response, i18next.t('Payment request failed'))
@@ -86,6 +93,7 @@ export function usePayment() {
   const [amount, setAmount] = useState<number>(0)
   const [calculating, setCalculating] = useState(false)
   const [processing, setProcessing] = useState(false)
+  const [quoteError, setQuoteError] = useState<string | null>(null)
 
   // Typing a new quantity or choosing another method supersedes an in-flight quote.
   const latestQuote = useRef(0)
@@ -93,23 +101,34 @@ export function usePayment() {
     async (
       topupAmount: number,
       paymentType: string | undefined,
-      confirm = false
+      confirm = false,
+      discountCode = ''
     ) => {
       const id = ++latestQuote.current
       if (!paymentType || topupAmount <= 0) {
         setAmount(0)
+        setQuoteError(null)
         setCalculating(false)
         return 0
       }
       setCalculating(true)
       try {
-        const quote = await requestPaymentAmount(topupAmount, paymentType)
+        const quote = await requestPaymentAmount(
+          topupAmount,
+          paymentType,
+          defaultPaymentAmountCalculators,
+          discountCode
+        )
         if (id !== latestQuote.current) return 0
         setAmount(quote)
+        setQuoteError(null)
         return quote
       } catch (error) {
         if (id === latestQuote.current) {
           setAmount(0)
+          setQuoteError(
+            getServerErrorMessage(error, i18next.t('Payment request failed'))
+          )
           if (confirm) {
             handleServerError(error, i18next.t('Payment request failed'))
           }
@@ -124,20 +143,23 @@ export function usePayment() {
 
   // Process payment
   const processPayment = useCallback(
-    async (topupAmount: number, paymentType: string) => {
+    async (topupAmount: number, paymentType: string, discountCode?: string) => {
       try {
         setProcessing(true)
 
         const isStripe = isStripePayment(paymentType)
-        const amount = Math.floor(topupAmount)
+        const request = withDiscountCode(
+          { amount: Math.floor(topupAmount) },
+          discountCode
+        )
 
         const response = isStripe
           ? await requestStripePayment({
-              amount,
+              ...request,
               payment_method: 'stripe',
             })
           : await requestPayment({
-              amount,
+              ...request,
               payment_method: paymentType,
             })
 
@@ -178,6 +200,7 @@ export function usePayment() {
     amount,
     calculating,
     processing,
+    quoteError,
     calculatePaymentAmount,
     processPayment,
     setAmount,

@@ -228,6 +228,14 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/token/batch":      accessTokenScopeRule("api_key:write"),
 	"POST /api/token/batch/keys": accessTokenScopeRule("api_key:reveal"),
 
+	// router/api-router.go: /api/discount-code
+	"GET /api/discount-code/":       accessTokenScopeRule("discount_code:read"),
+	"GET /api/discount-code/search": accessTokenScopeRule("discount_code:read"),
+	"GET /api/discount-code/:id":    accessTokenScopeRule("discount_code:read"),
+	"POST /api/discount-code/":      accessTokenScopeRule("discount_code:write"),
+	"PUT /api/discount-code/":       accessTokenScopeRule("discount_code:write"),
+	"DELETE /api/discount-code/:id": accessTokenScopeRule("discount_code:write"),
+
 	// router/api-router.go: /api/redemption
 	"GET /api/redemption/":           accessTokenScopeRule("redemption:read"),
 	"GET /api/redemption/search":     accessTokenScopeRule("redemption:read"),

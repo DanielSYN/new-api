@@ -23,7 +23,7 @@ import { toast } from 'sonner'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { requestWaffoPancakePayment, isApiSuccess } from '../api'
-import { getPaymentErrorTranslation } from '../lib'
+import { getPaymentErrorTranslation, withDiscountCode } from '../lib'
 
 function getCheckoutUrl(data: unknown): string | null {
   if (!data || typeof data !== 'object') {
@@ -75,13 +75,18 @@ export function useWaffoPancakePayment() {
   const [processing, setProcessing] = useState(false)
 
   const processWaffoPancakePayment = useCallback(
-    async (topupAmount: number) => {
+    async (topupAmount: number, discountCode?: string) => {
       setProcessing(true)
 
       try {
-        const response = await requestWaffoPancakePayment({
-          amount: Math.floor(topupAmount),
-        })
+        const response = await requestWaffoPancakePayment(
+          withDiscountCode(
+            {
+              amount: Math.floor(topupAmount),
+            },
+            discountCode
+          )
+        )
 
         if (isApiSuccess(response)) {
           const checkoutUrl = getCheckoutUrl(response.data)

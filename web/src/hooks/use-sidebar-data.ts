@@ -29,6 +29,7 @@ import {
   MessageSquare,
   PlugZap,
   Radio,
+  Percent,
   ServerCog,
   Settings,
   ShieldCheck,
@@ -152,6 +153,11 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Redemption Codes'),
             url: '/redemption-codes',
             icon: Ticket,
+          },
+          {
+            title: t('Discount codes'),
+            url: '/discount-codes',
+            icon: Percent,
           },
           {
             title: t('Subscriptions'),

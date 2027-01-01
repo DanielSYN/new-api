@@ -102,3 +102,64 @@ test('clears the preview without requesting a quote below all channel minimums',
   expect(result.current.amount).toBe(0)
   expect(post).toHaveBeenCalledTimes(1)
 })
+
+test('sends a normalized discount code with amount quotes and payment requests', async () => {
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValueOnce({
+      data: { success: true, message: 'success', data: '9.00' },
+    })
+    .mockResolvedValueOnce({
+      data: { success: true, data: { pay_link: 'https://pay.example' } },
+    })
+  const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+  const { result } = renderHook(usePayment)
+  await act(async () => {
+    await result.current.calculatePaymentAmount(
+      100,
+      PAYMENT_TYPES.ALIPAY,
+      false,
+      ' save10 '
+    )
+  })
+  expect(result.current.amount).toBe(9)
+  expect(result.current.quoteError).toBeNull()
+  expect(post).toHaveBeenNthCalledWith(
+    1,
+    '/api/user/amount',
+    { amount: 100, discount_code: 'SAVE10' },
+    expect.any(Object)
+  )
+
+  await act(async () => {
+    await result.current.processPayment(100, PAYMENT_TYPES.STRIPE, ' save10 ')
+  })
+  expect(post).toHaveBeenNthCalledWith(
+    2,
+    '/api/user/stripe/pay',
+    { amount: 100, payment_method: 'stripe', discount_code: 'SAVE10' },
+    expect.any(Object)
+  )
+  expect(open).toHaveBeenCalledWith('https://pay.example', '_blank')
+})
+
+test('records the translated quote error when the server rejects a discount code', async () => {
+  vi.spyOn(api, 'post').mockResolvedValueOnce({
+    data: {
+      message: 'error',
+      data: 'Invalid discount code',
+      message_key: 'Invalid discount code',
+    },
+  })
+  const { result } = renderHook(usePayment)
+  await act(async () => {
+    await result.current.calculatePaymentAmount(
+      100,
+      PAYMENT_TYPES.ALIPAY,
+      false,
+      'BAD'
+    )
+  })
+  expect(result.current.amount).toBe(0)
+  expect(result.current.quoteError).toBe('Invalid discount code')
+})

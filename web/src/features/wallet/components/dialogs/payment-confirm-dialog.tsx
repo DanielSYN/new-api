@@ -46,6 +46,7 @@ interface PaymentConfirmDialogProps {
   calculating: boolean
   processing: boolean
   discountRate?: number
+  discountCode?: string
   usdExchangeRate?: number
 }
 
@@ -59,6 +60,7 @@ export function PaymentConfirmDialog({
   calculating,
   processing,
   discountRate = DEFAULT_DISCOUNT_RATE,
+  discountCode,
   usdExchangeRate = 1,
 }: PaymentConfirmDialogProps) {
   const { t } = useTranslation()
@@ -124,6 +126,14 @@ export function PaymentConfirmDialog({
           )}
 
           <div className='border-t pt-4'>
+            {discountCode && (
+              <div className='flex items-center justify-between pb-3'>
+                <span className='text-muted-foreground text-sm'>
+                  {t('Discount Code')}
+                </span>
+                <span className='font-medium'>{discountCode}</span>
+              </div>
+            )}
             <div className='flex items-center justify-between'>
               <span className='text-muted-foreground text-sm'>
                 {t('Payment Method')}

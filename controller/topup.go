@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -137,10 +138,12 @@ func GetTopUpInfo(c *gin.Context) {
 type EpayRequest struct {
 	Amount        int64  `json:"amount"`
 	PaymentMethod string `json:"payment_method"`
+	DiscountCode  string `json:"discount_code,omitempty"`
 }
 
 type AmountRequest struct {
-	Amount int64 `json:"amount"`
+	Amount       int64  `json:"amount"`
+	DiscountCode string `json:"discount_code,omitempty"`
 }
 
 func GetEpayClient() *epay.Client {
@@ -234,6 +237,12 @@ func (q topUpQuantity) wholeUnits() int64 {
 
 // Build the pending order from the same quantity used to quote the payment.
 func (q topUpQuantity) pendingOrder(userID int, tradeNo, provider, method string, money float64) *model.TopUp {
+	return q.pendingOrderWithDiscount(userID, tradeNo, provider, method, money, nil)
+}
+
+// pendingOrderWithDiscount records the discount code snapshot next to the
+// order so later edits to the code do not change an existing checkout.
+func (q topUpQuantity) pendingOrderWithDiscount(userID int, tradeNo, provider, method string, money float64, reservation *model.DiscountCodeReservation) *model.TopUp {
 	order := &model.TopUp{
 		UserId:          userID,
 		TradeNo:         tradeNo,
@@ -245,15 +254,44 @@ func (q topUpQuantity) pendingOrder(userID int, tradeNo, provider, method string
 		CreateTime:      time.Now().Unix(),
 		Status:          common.TopUpStatusPending,
 	}
+	if reservation != nil {
+		order.DiscountCodeId = reservation.Id
+		order.DiscountCode = reservation.Code
+		order.DiscountPercent = reservation.Percent
+	}
 	if order.Amount == 0 {
 		order.FractionalUnits = new(q.units.InexactFloat64())
 	}
 	return order
 }
 
+func reservationPercent(reservation *model.DiscountCodeReservation) int {
+	if reservation == nil {
+		return 0
+	}
+	return reservation.Percent
+}
+
+// releaseDiscountReservation returns a reserved use when checkout stops after
+// the code was reserved but before an order row owns the reservation.
+func releaseDiscountReservation(ctx context.Context, reservation *model.DiscountCodeReservation) {
+	if reservation == nil {
+		return
+	}
+	if err := model.ReleaseDiscountCode(reservation.Id); err != nil {
+		logger.LogError(ctx, common.LogText("Failed to release discount code reservation code_id=%d code=%s error=%q", reservation.Id, reservation.Code, err.Error()))
+	}
+}
+
 // Stripe also applies the group ratio to wallet credit. Read the ratio once
 // so a settings change cannot give the two sides of a quote different rates.
 func (q topUpQuantity) paymentTerms(unitPrice float64, group string) (groupRatio, total decimal.Decimal) {
+	return q.paymentTermsWithDiscount(unitPrice, group, 0)
+}
+
+// paymentTermsWithDiscount also applies a discount code percentage to the
+// payment amount only; wallet credit stays unchanged.
+func (q topUpQuantity) paymentTermsWithDiscount(unitPrice float64, group string, codePercent int) (groupRatio, total decimal.Decimal) {
 	ratio := common.GetTopupGroupRatio(group)
 	if ratio == 0 {
 		ratio = 1
@@ -267,13 +305,24 @@ func (q topUpQuantity) paymentTerms(unitPrice float64, group string) (groupRatio
 			return decimal.Zero, decimal.Zero
 		}
 	}
+	codeFactor := decimal.NewFromInt(1)
+	if codePercent < 0 || codePercent >= 100 {
+		return decimal.Zero, decimal.Zero
+	}
+	if codePercent > 0 {
+		codeFactor = decimal.NewFromInt(int64(100 - codePercent)).Div(decimal.NewFromInt(100))
+	}
 	groupRatio = decimal.NewFromFloat(ratio)
-	total = q.units.Mul(decimal.NewFromFloat(unitPrice)).Mul(groupRatio).Mul(decimal.NewFromFloat(discount))
+	total = q.units.Mul(decimal.NewFromFloat(unitPrice)).Mul(groupRatio).Mul(decimal.NewFromFloat(discount)).Mul(codeFactor)
 	return groupRatio, total
 }
 
 func (q topUpQuantity) payMoney(unitPrice float64, group string) float64 {
-	_, total := q.paymentTerms(unitPrice, group)
+	return q.payMoneyWithDiscount(unitPrice, group, 0)
+}
+
+func (q topUpQuantity) payMoneyWithDiscount(unitPrice float64, group string, codePercent int) float64 {
+	_, total := q.paymentTermsWithDiscount(unitPrice, group, codePercent)
 	money := total.InexactFloat64()
 	if math.IsInf(money, 0) {
 		return 0
@@ -369,14 +418,18 @@ func RequestEpay(c *gin.Context) {
 		paymentError(c, common.NewMessage("Failed to get the user group"))
 		return
 	}
-	payMoney := quantity.payMoney(operation_setting.Price, group)
-	if payMoney < 0.01 {
-		paymentError(c, common.NewMessage("Payment amount is too low"))
-		return
-	}
-
 	if !operation_setting.ContainsPayMethod(req.PaymentMethod) {
 		paymentError(c, common.NewMessage("Payment method does not exist"))
+		return
+	}
+	preview, err := model.ValidateDiscountCode(req.DiscountCode, req.Amount)
+	if err != nil {
+		paymentError(c, err)
+		return
+	}
+	payMoney := quantity.payMoneyWithDiscount(operation_setting.Price, group, reservationPercent(preview))
+	if payMoney < 0.01 {
+		paymentError(c, common.NewMessage("Payment amount is too low"))
 		return
 	}
 
@@ -389,6 +442,24 @@ func RequestEpay(c *gin.Context) {
 	if client == nil {
 		paymentError(c, common.NewMessage("Payment information has not been configured by administrator"))
 		return
+	}
+	reservation, err := model.ReserveDiscountCode(req.DiscountCode, req.Amount)
+	if err != nil {
+		paymentError(c, err)
+		return
+	}
+	keepReservation := false
+	defer func() {
+		if !keepReservation {
+			releaseDiscountReservation(c.Request.Context(), reservation)
+		}
+	}()
+	if reservation != nil {
+		payMoney = quantity.payMoneyWithDiscount(operation_setting.Price, group, reservation.Percent)
+		if payMoney < 0.01 {
+			paymentError(c, common.NewMessage("Payment amount is too low"))
+			return
+		}
 	}
 	uri, params, err := client.Purchase(&epay.PurchaseArgs{
 		Type:           req.PaymentMethod,
@@ -404,13 +475,14 @@ func RequestEpay(c *gin.Context) {
 		paymentError(c, common.NewMessage("Failed to start payment"))
 		return
 	}
-	topUp := quantity.pendingOrder(id, tradeNo, model.PaymentProviderEpay, req.PaymentMethod, payMoney)
+	topUp := quantity.pendingOrderWithDiscount(id, tradeNo, model.PaymentProviderEpay, req.PaymentMethod, payMoney, reservation)
 	err = topUp.Insert()
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Epay failed to create top-up order user_id=%d trade_no=%s payment_method=%s amount=%d error=%q", id, tradeNo, req.PaymentMethod, req.Amount, err.Error()))
 		paymentError(c, common.NewMessage("Failed to create order"))
 		return
 	}
+	keepReservation = true
 	logger.LogInfo(c.Request.Context(), common.LogText("Epay top-up order created user_id=%d trade_no=%s payment_method=%s amount=%d money=%.2f uri=%q params=%q", id, tradeNo, req.PaymentMethod, req.Amount, payMoney, uri, common.GetJsonString(params)))
 	c.JSON(http.StatusOK, gin.H{"message": "success", "data": params, "url": uri})
 }
@@ -574,7 +646,12 @@ func RequestAmount(c *gin.Context) {
 		paymentError(c, common.NewMessage("Failed to get the user group"))
 		return
 	}
-	payMoney := quantity.payMoney(operation_setting.Price, group)
+	preview, err := model.ValidateDiscountCode(req.DiscountCode, req.Amount)
+	if err != nil {
+		paymentError(c, err)
+		return
+	}
+	payMoney := quantity.payMoneyWithDiscount(operation_setting.Price, group, reservationPercent(preview))
 	if payMoney < 0.01 {
 		paymentError(c, common.NewMessage("Payment amount is too low"))
 		return

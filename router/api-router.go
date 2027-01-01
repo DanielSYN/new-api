@@ -323,6 +323,16 @@ func SetApiRouter(router *gin.Engine) {
 			}
 		}
 
+		discountCodeRoute := apiRouter.Group("/discount-code")
+		discountCodeRoute.Use(middleware.AdminAuth())
+		{
+			discountCodeRoute.GET("/", controller.GetAllDiscountCodes)
+			discountCodeRoute.GET("/search", controller.SearchDiscountCodes)
+			discountCodeRoute.GET("/:id", controller.GetDiscountCode)
+			discountCodeRoute.POST("/", controller.AddDiscountCode)
+			discountCodeRoute.PUT("/", controller.UpdateDiscountCode)
+			registerDashboardWrite(discountCodeRoute, http.MethodDelete, "/:id", "/:id/delete", controller.DeleteDiscountCode)
+		}
 		redemptionRoute := apiRouter.Group("/redemption")
 		redemptionRoute.Use(middleware.AdminAuth())
 		{

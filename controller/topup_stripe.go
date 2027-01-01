@@ -40,6 +40,8 @@ type StripePayRequest struct {
 	// CancelURL is the optional custom URL to redirect when payment is canceled.
 	// If empty, defaults to the server's console topup page.
 	CancelURL string `json:"cancel_url,omitempty"`
+	// DiscountCode applies a percentage discount to the checkout price.
+	DiscountCode string `json:"discount_code,omitempty"`
 }
 
 type StripeAdaptor struct {
@@ -58,6 +60,10 @@ type stripeTopUpQuote struct {
 }
 
 func quoteStripeTopUp(amount int64, group string) (stripeTopUpQuote, error) {
+	return quoteStripeTopUpWithDiscount(amount, group, 0)
+}
+
+func quoteStripeTopUpWithDiscount(amount int64, group string, discountPercent int) (stripeTopUpQuote, error) {
 	if minimum := minimumTopUp(setting.StripeMinTopUp); amount < minimum {
 		return stripeTopUpQuote{}, common.NewMessage("Top-up amount cannot be less than {{min}}", map[string]any{"min": minimum})
 	}
@@ -75,7 +81,7 @@ func quoteStripeTopUp(amount int64, group string) (stripeTopUpQuote, error) {
 		return stripeTopUpQuote{}, common.NewMessage("Top-up amount cannot exceed {{max}}", map[string]any{"max": maximum})
 	}
 	unitPrice := setting.StripeUnitPrice
-	ratio, total := q.paymentTerms(unitPrice, group)
+	ratio, total := q.paymentTermsWithDiscount(unitPrice, group, discountPercent)
 	total = total.Round(2)
 	if total.LessThanOrEqual(decimal.New(1, -2)) {
 		return stripeTopUpQuote{}, common.NewMessage("Payment amount is too low")
@@ -94,13 +100,13 @@ func quoteStripeTopUp(amount int64, group string) (stripeTopUpQuote, error) {
 	}, nil
 }
 
-func checkedStripeQuote(c *gin.Context, id int, amount int64, group string) (stripeTopUpQuote, bool) {
+func checkedStripeQuote(c *gin.Context, id int, amount int64, group string, discountPercent int) (stripeTopUpQuote, bool) {
 	// Do not sell a new top-up if this deployment would reject its webhook.
 	if !isStripeTopUpEnabled() {
 		paymentError(c, common.NewMessage("Unsupported payment channel"))
 		return stripeTopUpQuote{}, false
 	}
-	quote, err := quoteStripeTopUp(amount, group)
+	quote, err := quoteStripeTopUpWithDiscount(amount, group, discountPercent)
 	if err == nil {
 		err = model.ValidateTopUpQuotaCapacity(id, quote.creditQuota)
 	}
@@ -142,7 +148,12 @@ func (a *StripeAdaptor) RequestAmount(c *gin.Context, req *StripePayRequest) {
 		paymentError(c, common.NewMessage("Failed to get the user group"))
 		return
 	}
-	quote, ok := checkedStripeQuote(c, id, req.Amount, group)
+	preview, err := model.ValidateDiscountCode(req.DiscountCode, req.Amount)
+	if err != nil {
+		paymentError(c, err)
+		return
+	}
+	quote, ok := checkedStripeQuote(c, id, req.Amount, group, reservationPercent(preview))
 	if !ok {
 		return
 	}
@@ -186,9 +197,31 @@ func (*StripeAdaptor) RequestPay(c *gin.Context, req *StripePayRequest) {
 		paymentError(c, common.NewMessage("User does not exist"))
 		return
 	}
-	quote, ok := checkedStripeQuote(c, id, req.Amount, user.Group)
+	preview, err := model.ValidateDiscountCode(req.DiscountCode, req.Amount)
+	if err != nil {
+		paymentError(c, err)
+		return
+	}
+	quote, ok := checkedStripeQuote(c, id, req.Amount, user.Group, reservationPercent(preview))
 	if !ok {
 		return
+	}
+	reservation, err := model.ReserveDiscountCode(req.DiscountCode, req.Amount)
+	if err != nil {
+		paymentError(c, err)
+		return
+	}
+	keepReservation := false
+	defer func() {
+		if !keepReservation {
+			releaseDiscountReservation(c.Request.Context(), reservation)
+		}
+	}()
+	if reservation != nil {
+		quote, ok = checkedStripeQuote(c, id, req.Amount, user.Group, reservation.Percent)
+		if !ok {
+			return
+		}
 	}
 
 	checkout, err := createStripeTopUpSession(c.Request.Context(), user.StripeCustomer, user.Email, quote, req.SuccessURL, req.CancelURL)
@@ -212,12 +245,18 @@ func (*StripeAdaptor) RequestPay(c *gin.Context, req *StripePayRequest) {
 		CreateTime:      time.Now().Unix(),
 		Status:          common.TopUpStatusPending,
 	}
+	if reservation != nil {
+		topUp.DiscountCodeId = reservation.Id
+		topUp.DiscountCode = reservation.Code
+		topUp.DiscountPercent = reservation.Percent
+	}
 	err = topUp.Insert()
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Stripe failed to create top-up order user_id=%d trade_no=%s amount=%d error=%q", id, referenceId, req.Amount, err.Error()))
 		paymentError(c, common.NewMessage("Failed to create order"))
 		return
 	}
+	keepReservation = true
 	logger.LogInfo(c.Request.Context(), common.LogText("Stripe top-up order created user_id=%d trade_no=%s amount=%d money=%.2f", id, referenceId, req.Amount, chargedMoney))
 	c.JSON(http.StatusOK, gin.H{
 		"message": "success",
@@ -361,8 +400,7 @@ func sessionAsyncPaymentFailed(ctx context.Context, referenceId, callerIp string
 		return
 	}
 
-	topUp.Status = common.TopUpStatusFailed
-	if err := topUp.Update(); err != nil {
+	if err := topUp.MarkFailed(); err != nil {
 		logger.LogError(ctx, common.LogText("Stripe failed to mark top-up order as failed trade_no=%s client_ip=%s error=%q", referenceId, callerIp, err.Error()))
 		return
 	}

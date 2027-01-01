@@ -24,6 +24,7 @@ import {
   isStripePayment,
   isWaffoPayment,
   isWaffoPancakePayment,
+  withDiscountCode,
 } from './payment'
 
 describe('payment type classification', () => {
@@ -81,5 +82,62 @@ describe('payment dispatch', () => {
 
     expect(success).toBe(false)
     expect(called).toBe(false)
+  })
+
+  test('forwards the discount code to every selected payment flow', async () => {
+    const calls: string[] = []
+    const processors = {
+      regular: async (amount: number, type: string, code?: string) => {
+        calls.push(`regular:${amount}:${type}:${code}`)
+        return true
+      },
+      waffo: async (amount: number, index: number, code?: string) => {
+        calls.push(`waffo:${amount}:${index}:${code}`)
+        return true
+      },
+      waffoPancake: async (amount: number, code?: string) => {
+        calls.push(`pancake:${amount}:${code}`)
+        return true
+      },
+    }
+
+    await dispatchSelectedPayment(
+      { name: 'Alipay', type: 'alipay' },
+      120,
+      null,
+      processors,
+      'SAVE10'
+    )
+    await dispatchSelectedPayment(
+      { name: 'Waffo Card', type: PAYMENT_TYPES.WAFFO },
+      120,
+      2,
+      processors,
+      'SAVE10'
+    )
+    await dispatchSelectedPayment(
+      { name: 'Pancake', type: PAYMENT_TYPES.WAFFO_PANCAKE },
+      120,
+      null,
+      processors,
+      'SAVE10'
+    )
+
+    expect(calls).toEqual([
+      'regular:120:alipay:SAVE10',
+      'waffo:120:2:SAVE10',
+      'pancake:120:SAVE10',
+    ])
+  })
+})
+
+describe('discount code normalization', () => {
+  test('trims and uppercases a code while leaving an empty request unchanged', () => {
+    expect(withDiscountCode({ amount: 10 }, '  save10 ')).toEqual({
+      amount: 10,
+      discount_code: 'SAVE10',
+    })
+    expect(withDiscountCode({ amount: 10 }, '   ')).toEqual({ amount: 10 })
+    expect(withDiscountCode({ amount: 10 })).toEqual({ amount: 10 })
   })
 })

@@ -47,6 +47,7 @@ import {
   getMinTopupAmount,
   getPaymentMinimum,
   dispatchSelectedPayment,
+  normalizeDiscountCode,
 } from './lib'
 import type {
   UserWalletData,
@@ -76,6 +77,7 @@ export function Wallet(props: WalletProps) {
   const [transferDialogOpen, setTransferDialogOpen] = useState(false)
   const [billingDialogOpen, setBillingDialogOpen] = useState(false)
   const [redemptionCode, setRedemptionCode] = useState('')
+  const [discountCode, setDiscountCode] = useState('')
   const [creemDialogOpen, setCreemDialogOpen] = useState(false)
   const [selectedCreemProduct, setSelectedCreemProduct] =
     useState<CreemProduct | null>(null)
@@ -95,6 +97,7 @@ export function Wallet(props: WalletProps) {
     amount: paymentAmount,
     calculating,
     processing,
+    quoteError,
     calculatePaymentAmount,
     processPayment,
   } = usePayment()
@@ -172,14 +175,36 @@ export function Wallet(props: WalletProps) {
   const handleSelectPreset = (preset: PresetAmount) => {
     setTopupAmount(preset.value)
     setSelectedPreset(preset.value)
-    calculatePaymentAmount(preset.value, getCurrentPaymentType(preset.value))
+    calculatePaymentAmount(
+      preset.value,
+      getCurrentPaymentType(preset.value),
+      false,
+      discountCode
+    )
   }
 
   // Handle topup amount change
   const handleTopupAmountChange = (amount: number) => {
     setTopupAmount(amount)
     setSelectedPreset(null)
-    calculatePaymentAmount(amount, getCurrentPaymentType(amount))
+    calculatePaymentAmount(
+      amount,
+      getCurrentPaymentType(amount),
+      false,
+      discountCode
+    )
+  }
+
+  // Handle discount code change
+  const handleDiscountCodeChange = (code: string) => {
+    const nextCode = normalizeDiscountCode(code)
+    setDiscountCode(nextCode)
+    calculatePaymentAmount(
+      topupAmount,
+      getCurrentPaymentType(topupAmount),
+      false,
+      nextCode
+    )
   }
 
   // Handle payment method selection
@@ -194,7 +219,12 @@ export function Wallet(props: WalletProps) {
 
     try {
       // Calculate payment amount and show confirmation dialog
-      const quote = await calculatePaymentAmount(topupAmount, method.type, true)
+      const quote = await calculatePaymentAmount(
+        topupAmount,
+        method.type,
+        true,
+        discountCode
+      )
       if (quote > 0) setConfirmDialogOpen(true)
     } finally {
       setPaymentLoading(null)
@@ -213,7 +243,8 @@ export function Wallet(props: WalletProps) {
         regular: processPayment,
         waffo: processWaffoPayment,
         waffoPancake: processWaffoPancakePayment,
-      }
+      },
+      discountCode
     )
 
     if (success) {
@@ -303,6 +334,9 @@ export function Wallet(props: WalletProps) {
                   onTopupAmountChange={handleTopupAmountChange}
                   paymentAmount={paymentAmount}
                   calculating={calculating}
+                  discountCode={discountCode}
+                  discountCodeError={discountCode ? quoteError : null}
+                  onDiscountCodeChange={handleDiscountCodeChange}
                   onPaymentMethodSelect={handlePaymentMethodSelect}
                   paymentLoading={paymentLoading}
                   redemptionCode={redemptionCode}
@@ -357,6 +391,7 @@ export function Wallet(props: WalletProps) {
         calculating={calculating}
         processing={processing || waffoProcessing || pancakeProcessing}
         discountRate={getDiscountRate()}
+        discountCode={discountCode}
         usdExchangeRate={effectiveUsdExchangeRate}
       />
 

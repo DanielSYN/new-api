@@ -32,9 +32,14 @@ type TopUp struct {
 	TradeNo         string   `json:"trade_no" gorm:"unique;type:varchar(255);index"`
 	PaymentMethod   string   `json:"payment_method" gorm:"type:varchar(50)"`
 	PaymentProvider string   `json:"payment_provider" gorm:"type:varchar(50);default:''"`
-	CreateTime      int64    `json:"create_time"`
-	CompleteTime    int64    `json:"complete_time"`
-	Status          string   `json:"status"`
+	// Discount snapshot taken when the checkout order was created. Zero
+	// values mean no discount code was used.
+	DiscountCodeId  int    `json:"discount_code_id,omitempty" gorm:"default:0"`
+	DiscountCode    string `json:"discount_code,omitempty" gorm:"type:varchar(64);default:''"`
+	DiscountPercent int    `json:"discount_percent,omitempty" gorm:"default:0"`
+	CreateTime      int64  `json:"create_time"`
+	CompleteTime    int64  `json:"complete_time"`
+	Status          string `json:"status"`
 }
 
 const (
@@ -295,7 +300,32 @@ func UpdatePendingTopUpStatus(tradeNo string, expectedPaymentProvider string, ta
 		}
 
 		topUp.Status = targetStatus
-		return tx.Save(topUp).Error
+		if err := tx.Save(topUp).Error; err != nil {
+			return err
+		}
+		if targetStatus == common.TopUpStatusFailed || targetStatus == common.TopUpStatusExpired {
+			return releaseDiscountCodeTx(tx, topUp.DiscountCodeId)
+		}
+		return nil
+	})
+}
+
+// MarkFailed marks a pending order failed and releases its reserved discount
+// code use in the same transaction. Checkout handlers call it when the
+// provider rejects the order after the local pending row was created.
+func (topUp *TopUp) MarkFailed() error {
+	return DB.Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&TopUp{}).
+			Where("id = ? AND status = ?", topUp.Id, common.TopUpStatusPending).
+			Update("status", common.TopUpStatusFailed)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return nil
+		}
+		topUp.Status = common.TopUpStatusFailed
+		return releaseDiscountCodeTx(tx, topUp.DiscountCodeId)
 	})
 }
 

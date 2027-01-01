@@ -1,0 +1,91 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { z } from 'zod'
+
+// ============================================================================
+// Discount Code Schema & Types
+// ============================================================================
+
+export const discountCodeSchema = z.object({
+  id: z.number(),
+  code: z.string(),
+  name: z.string(),
+  percent: z.number(),
+  min_amount: z.number(),
+  max_amount: z.number(),
+  max_uses: z.number(),
+  used_count: z.number(),
+  status: z.number(), // 1: enabled, 2: disabled
+  expired_time: z.number(), // 0 for never expires
+  created_by: z.number(),
+  created_time: z.number(),
+})
+
+export type DiscountCode = z.infer<typeof discountCodeSchema>
+
+// ============================================================================
+// API Request/Response Types
+// ============================================================================
+
+export interface ApiResponse<T = unknown> {
+  success: boolean
+  message?: string
+  data?: T
+}
+
+export interface GetDiscountCodesParams {
+  p?: number
+  page_size?: number
+}
+
+export interface GetDiscountCodesResponse {
+  success: boolean
+  message?: string
+  data?: {
+    items: DiscountCode[]
+    total: number
+    page: number
+    page_size: number
+  }
+}
+
+export interface SearchDiscountCodesParams {
+  keyword?: string
+  status?: string
+  p?: number
+  page_size?: number
+}
+
+export interface DiscountCodeFormData {
+  id?: number
+  code: string
+  name: string
+  percent: number
+  min_amount: number
+  max_amount: number
+  max_uses: number
+  expired_time: number
+  status?: number
+}
+
+// ============================================================================
+// Dialog Types
+// ============================================================================
+
+export type DiscountCodesDialogType = 'create' | 'update' | 'delete' | 'view'
